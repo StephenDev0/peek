@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="strict-origin-when-cross-origin">
-<title>Peek — TikTok & Pinterest viewer</title>
+<title>Peek — view posts without signing in</title>
 <style>
   :root {
     --bg: #f4f1ea; --ink: #1c1b19; --muted: #6f6a60; --card: #fffdf8;
@@ -45,6 +45,10 @@
   .frame iframe { border: 0; width: 100%; display: block; }
   .frame.tiktok iframe { max-width: 420px; height: min(78vh, 760px); }
   .frame.pin iframe { max-width: 345px; height: min(80vh, 720px); }
+  .frame.video iframe { aspect-ratio: 16 / 9; height: auto; }
+  .frame.tall iframe { max-width: 420px; height: min(78vh, 760px); }
+  .frame.post iframe { max-width: 550px; height: min(80vh, 760px); background: #fff; }
+  .frame.square iframe { max-width: 480px; aspect-ratio: 1; height: auto; }
   .frame.widget { padding: 14px; min-height: 200px; }
   .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
   .bar a { color: var(--accent); font-weight: 600; margin-left: auto; }
@@ -64,11 +68,11 @@
 <body>
 <main>
   <h1>Peek<span>.</span></h1>
-  <p class="sub">Paste a TikTok or Pinterest link. Watch it here, no sign-in.</p>
+  <p class="sub">Paste a link from TikTok, Pinterest, YouTube, Instagram, X and many more. View it here, no sign-in.</p>
 
   <form id="f">
     <input id="u" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
-           placeholder="https://www.tiktok.com/@user/video/…" aria-label="TikTok or Pinterest link">
+           placeholder="Paste a post link…" aria-label="Post link">
     <button class="primary">View</button>
   </form>
   <div id="msg" class="msg" role="status"></div>
@@ -80,9 +84,13 @@
 
   <details>
     <summary>What links work</summary>
-    <p><b>TikTok:</b> video and photo posts (<code>/@user/video/123…</code>), profiles (<code>/@user</code>), and short links (<code>vm.tiktok.com/…</code>).</p>
-    <p><b>Pinterest:</b> pins (<code>/pin/123…</code>), boards (<code>/user/board/</code>) and profiles (<code>/user/</code>). <code>pin.it</code> short links are resolved through a public proxy service, so they can occasionally fail.</p>
-    <p>This page uses each site's official embed players, so it only shows public posts whose owners allow embedding. Tip: add <code>?u=LINK</code> to this page's address to open a post directly.</p>
+    <p>Paste the link to one specific post, video, track or profile from:</p>
+    <p><b>Video:</b> TikTok, YouTube (videos, Shorts, playlists), Vimeo, Dailymotion, Twitch (channels, videos, clips), Kick, Streamable, Loom, TED, Bilibili, Odysee, Internet Archive, Google Drive.</p>
+    <p><b>Social:</b> Pinterest (pins, boards, profiles), Instagram, X / Twitter, Threads, Bluesky, Mastodon, Reddit, Facebook, LinkedIn, Telegram.</p>
+    <p><b>Audio:</b> Spotify, SoundCloud, Apple Music, Apple Podcasts.</p>
+    <p><b>Images and more:</b> Imgur, Giphy, Tenor, CodePen.</p>
+    <p>Short links from TikTok (<code>vm.tiktok.com</code>) and Pinterest (<code>pin.it</code>) are resolved through a public proxy service, so they can occasionally fail.</p>
+    <p>This page uses each site's official embed player, so it only shows public posts whose owners allow embedding, and a few sites may still ask you to sign in for some posts. Tip: add <code>?u=LINK</code> to this page's address to open a post directly.</p>
   </details>
 </main>
 
@@ -92,17 +100,119 @@ const stage = $('stage'), msg = $('msg');
 
 function say(text, err) { msg.textContent = text || ''; msg.classList.toggle('err', !!err); }
 
+const on = (host, d) => host === d || host.endsWith('.' + d);
+const enc = encodeURIComponent;
+const dark = () => matchMedia('(prefers-color-scheme: dark)').matches;
+const F = (label, embed, shape, h) => ({ kind: 'frame', label, embed, shape: shape || 'video', h });
+
+const SITES = [
+  ['youtube.com', (u, s) => {
+    const list = u.searchParams.get('list');
+    const id = u.searchParams.get('v') || (['shorts', 'embed', 'live', 'v'].includes(s[0]) ? s[1] : null);
+    if (id) return F('YouTube', 'https://www.youtube-nocookie.com/embed/' + id + (list ? '?list=' + enc(list) : ''), s[0] === 'shorts' ? 'tall' : 'video');
+    if (list) return F('YouTube playlist', 'https://www.youtube-nocookie.com/embed/videoseries?list=' + enc(list));
+  }],
+  ['youtu.be', (u, s) => s[0] && F('YouTube', 'https://www.youtube-nocookie.com/embed/' + s[0])],
+  ['vimeo.com', (u, s) => {
+    const i = s.findIndex(x => /^\d+$/.test(x));
+    if (i < 0) return;
+    const hash = s[i + 1] && /^[0-9a-f]+$/i.test(s[i + 1]) ? '?h=' + s[i + 1] : '';
+    return F('Vimeo', 'https://player.vimeo.com/video/' + s[i] + hash);
+  }],
+  ['dailymotion.com', (u, s) => s[0] === 'video' && s[1] && F('Dailymotion', 'https://www.dailymotion.com/embed/video/' + s[1].split('_')[0])],
+  ['dai.ly', (u, s) => s[0] && F('Dailymotion', 'https://www.dailymotion.com/embed/video/' + s[0])],
+  ['clips.twitch.tv', (u, s) => s[0] && F('Twitch clip', 'https://clips.twitch.tv/embed?clip=' + s[0] + '&parent=' + location.hostname)],
+  ['twitch.tv', (u, s) => {
+    const par = '&parent=' + location.hostname;
+    if (s[0] === 'videos' && s[1]) return F('Twitch video', 'https://player.twitch.tv/?video=' + s[1] + par);
+    if (s[1] === 'clip' && s[2]) return F('Twitch clip', 'https://clips.twitch.tv/embed?clip=' + s[2] + par);
+    if (s.length === 1) return F('Twitch channel', 'https://player.twitch.tv/?channel=' + s[0] + par);
+  }],
+  ['kick.com', (u, s) => s.length === 1 && F('Kick channel', 'https://player.kick.com/' + s[0])],
+  ['streamable.com', (u, s) => s[0] && F('Streamable', 'https://streamable.com/e/' + s[s.length - 1])],
+  ['loom.com', (u, s) => s[0] === 'share' && s[1] && F('Loom', 'https://www.loom.com/embed/' + s[1])],
+  ['ted.com', (u, s) => s[0] === 'talks' && s[1] && F('TED', 'https://embed.ted.com/talks/' + s[1])],
+  ['bilibili.com', (u, s) => s[0] === 'video' && s[1] && F('Bilibili', 'https://player.bilibili.com/player.html?bvid=' + s[1])],
+  ['odysee.com', (u, s) => s[0] && s[0][0] === '@' && s[1] && F('Odysee', 'https://odysee.com/$/embed/' + s[0] + '/' + s[1])],
+  ['archive.org', (u, s) => s[0] === 'details' && s[1] && F('Internet Archive', 'https://archive.org/embed/' + s[1])],
+  ['drive.google.com', (u, s) => s[0] === 'file' && s[2] && F('Google Drive', 'https://drive.google.com/file/d/' + s[2] + '/preview')],
+  ['open.spotify.com', (u, s) => {
+    if (/^intl-/.test(s[0])) s = s.slice(1);
+    if (['track', 'album', 'playlist', 'episode', 'show', 'artist'].includes(s[0]) && s[1])
+      return F('Spotify', 'https://open.spotify.com/embed/' + s[0] + '/' + s[1], 'fixed', s[0] === 'track' ? 152 : 352);
+  }],
+  ['soundcloud.com', (u, s) => s[0] && F('SoundCloud', 'https://w.soundcloud.com/player/?visual=true&show_comments=false&url=' + enc(u.origin + u.pathname), 'fixed', s[1] === 'sets' || s.length === 1 ? 450 : 300)],
+  ['music.apple.com', u => F('Apple Music', 'https://embed.music.apple.com' + u.pathname + u.search, 'fixed', u.searchParams.get('i') ? 175 : 450)],
+  ['podcasts.apple.com', u => F('Apple Podcasts', 'https://embed.podcasts.apple.com' + u.pathname + u.search, 'fixed', u.searchParams.get('i') ? 175 : 450)],
+  ['instagram.com', (u, s) => {
+    const i = s.findIndex(x => ['p', 'reel', 'reels', 'tv'].includes(x));
+    if (i >= 0 && s[i + 1]) return F('Instagram', 'https://www.instagram.com/p/' + s[i + 1] + '/embed/captioned/', 'post');
+    if (s.length === 1) return F('Instagram profile', 'https://www.instagram.com/' + s[0] + '/embed/', 'post');
+  }],
+  ['threads.net', threads], ['threads.com', threads],
+  ['twitter.com', tweet], ['x.com', tweet],
+  ['reddit.com', (u, s) => s[0] === 'r' && s[2] === 'comments' && s[3] &&
+    F('Reddit', 'https://embed.reddit.com/' + s.join('/') + '/?embed=true&showmedia=true' + (dark() ? '&theme=dark' : ''), 'post')],
+  ['fb.watch', u => F('Facebook video', 'https://www.facebook.com/plugins/video.php?show_text=true&href=' + enc(u.href))],
+  ['facebook.com', (u, s) => {
+    if (!s.length) return;
+    const video = /\/(videos|watch|reel)\b/.test(u.pathname) || s[0] === 'watch';
+    return video
+      ? F('Facebook video', 'https://www.facebook.com/plugins/video.php?show_text=true&href=' + enc(u.href))
+      : F('Facebook post', 'https://www.facebook.com/plugins/post.php?show_text=true&href=' + enc(u.href), 'post');
+  }],
+  ['linkedin.com', u => {
+    const m = u.pathname.match(/urn:li:(activity|share|ugcPost):(\d+)/) || u.pathname.match(/-(activity|share|ugcPost)-(\d+)/);
+    return m && F('LinkedIn', 'https://www.linkedin.com/embed/feed/update/urn:li:' + m[1] + ':' + m[2], 'post');
+  }],
+  ['bsky.app', (u, s) => s[0] === 'profile' && s[2] === 'post' && s[3] && {
+    kind: 'frame', label: 'Bluesky', shape: 'post',
+    pending: async () => {
+      let did = s[1];
+      if (!did.startsWith('did:')) {
+        const r = await fetch('https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=' + enc(did));
+        did = (await r.json()).did;
+        if (!did) throw new Error('no did');
+      }
+      return 'https://embed.bsky.app/embed/' + did + '/app.bsky.feed.post/' + s[3] + (dark() ? '?colorMode=dark' : '');
+    }
+  }],
+  ['t.me', (u, s) => {
+    if (s[0] === 's') s = s.slice(1);
+    return s[1] && /^\d+$/.test(s[1]) && F('Telegram', 'https://t.me/' + s[0] + '/' + s[1] + '?embed=1' + (dark() ? '&dark=1' : ''), 'post');
+  }],
+  ['imgur.com', (u, s) => {
+    if (!s.length) return;
+    const album = s[0] === 'a' || s[0] === 'gallery';
+    const id = (album ? s[1] || '' : s[0]).split('-').pop().split('.')[0];
+    return id && F('Imgur', 'https://imgur.com/' + (album ? 'a/' : '') + id + '/embed?pub=true', 'post');
+  }],
+  ['giphy.com', (u, s) => s[1] && F('Giphy', 'https://giphy.com/embed/' + s[s.length - 1].split('-').pop(), 'square')],
+  ['tenor.com', (u, s) => { const m = u.pathname.match(/-(\d+)\/?$/); return m && F('Tenor', 'https://tenor.com/embed/' + m[1], 'square'); }],
+  ['codepen.io', (u, s) => s[2] && ['pen', 'full', 'details'].includes(s[1]) && F('CodePen', 'https://codepen.io/' + s[0] + '/embed/' + s[2] + '?default-tab=result')],
+];
+
+function threads(u, s) {
+  const i = s.indexOf('post');
+  return i > 0 && s[i + 1] && F('Threads', 'https://www.threads.net/' + s[i - 1] + '/post/' + s[i + 1] + '/embed', 'post');
+}
+function tweet(u, s) {
+  const i = s.indexOf('status');
+  return i >= 0 && /^\d+$/.test(s[i + 1] || '') && F('X', 'https://platform.twitter.com/embed/Tweet.html?dnt=true&id=' + s[i + 1] + (dark() ? '&theme=dark' : ''), 'post');
+}
+
 function parse(raw) {
   raw = raw.trim();
   if (!raw) return null;
   if (/^\d{15,}$/.test(raw)) return { kind: 'tt-video', id: raw, src: 'https://www.tiktok.com/@_/video/' + raw };
   if (!/^https?:\/\//i.test(raw)) raw = 'https://' + raw;
   let url; try { url = new URL(raw); } catch { return null; }
-  const host = url.hostname.toLowerCase().replace(/^www\.|^m\./, '');
+  const host = url.hostname.toLowerCase().replace(/^(www|m|mobile|old|new)\./, '');
   const path = url.pathname;
   const clean = url.origin + path;
+  const parts = path.split('/').filter(Boolean);
 
-  if (/(^|\.)tiktok\.com$/.test(host)) {
+  if (on(host, 'tiktok.com')) {
     let m = path.match(/\/(?:video|photo|v)\/(\d+)/);
     if (m) return { kind: 'tt-video', id: m[1], src: clean };
     if (host !== 'tiktok.com' || /^\/t\//.test(path)) return { kind: 'short', site: 'tt', src: clean };
@@ -112,9 +222,8 @@ function parse(raw) {
   }
   if (host === 'pin.it') return { kind: 'short', site: 'pin', src: clean };
   if (/(^|\.)pinterest\.[a-z.]+$/.test(host)) {
-    let m = path.match(/\/pin\/(?:[^\/]*--)?(\d+)/);
+    const m = path.match(/\/pin\/(?:[^\/]*--)?(\d+)/);
     if (m) return { kind: 'pin', id: m[1], src: 'https://www.pinterest.com/pin/' + m[1] + '/' };
-    const parts = path.split('/').filter(Boolean);
     const reserved = ['search', 'ideas', 'today', 'login', 'explore', 'business', 'pin'];
     if (parts.length && !reserved.includes(parts[0])) {
       if (parts.length === 1) return { kind: 'pin-user', src: 'https://www.pinterest.com/' + parts[0] + '/' };
@@ -122,7 +231,16 @@ function parse(raw) {
     }
     return { kind: 'bad', why: 'That Pinterest link isn\'t a pin, board or profile.' };
   }
-  return { kind: 'bad', why: 'Only TikTok and Pinterest links are supported.' };
+
+  for (const [domain, fn] of SITES) {
+    if (!on(host, domain)) continue;
+    const r = fn(url, parts);
+    if (r) return Object.assign(r, { src: url.href });
+    return { kind: 'bad', why: 'That link isn\'t a post or video this page can show. Try the link to one specific post.' };
+  }
+  if (/^\/@[\w.\-]+(@[\w.\-]+)?\/\d+\/?$/.test(path))
+    return Object.assign(F('Mastodon', clean.replace(/\/$/, '') + '/embed', 'post'), { src: clean });
+  return { kind: 'bad', why: 'That site isn\'t supported. See "What links work" for the list.' };
 }
 
 const PROXIES = [
@@ -196,7 +314,17 @@ async function show(raw, quiet) {
     catch { return say('Couldn\'t resolve that short link. Open the link once and paste the full address instead.', true); }
   }
 
-  if (p.kind === 'tt-video') {
+  if (p.kind === 'frame') {
+    let src = p.embed;
+    if (p.pending) {
+      say('Loading…');
+      try { src = await p.pending(); say(''); }
+      catch { return say('Couldn\'t look that post up. Check the link and try again.', true); }
+    }
+    const f = iframe(src, p.label);
+    if (p.h) f.style.height = p.h + 'px';
+    stage.append(el('div', { className: 'frame ' + p.shape }, [f]), bar(p.label, p.src));
+  } else if (p.kind === 'tt-video') {
     const players = [
       'https://www.tiktok.com/player/v1/' + p.id + '?controls=1&description=1&music_info=1&rel=0',
       'https://www.tiktok.com/embed/v2/' + p.id
