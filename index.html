@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Peek — TikTok & Pinterest viewer</title>
+<style>
+  :root {
+    --bg: #f4f1ea; --ink: #1c1b19; --muted: #6f6a60; --card: #fffdf8;
+    --line: #dcd6c8; --accent: #c8412b; --accent-ink: #fff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151412; --ink: #efeae0; --muted: #9a9488; --card: #1f1d1a;
+            --line: #34312b; --accent: #ff6a4d; --accent-ink: #1a0d09; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 640px; margin: 0 auto; padding: 28px 16px 64px; }
+  h1 { font: 700 34px/1 ui-serif, Georgia, serif; letter-spacing: -0.02em; margin: 0 0 6px; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--muted); margin: 0 0 22px; }
+  form { display: flex; gap: 8px; }
+  input[type=url], input[type=text] {
+    flex: 1; min-width: 0; padding: 13px 14px; font: inherit; color: var(--ink);
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  }
+  input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button {
+    font: inherit; font-weight: 600; cursor: pointer; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 10px 14px;
+  }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); padding: 13px 18px; }
+  .msg { margin: 14px 0 0; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); }
+  .msg.err { border-color: var(--accent); }
+  .msg:empty { display: none; }
+  #stage { margin-top: 20px; }
+  .frame {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    overflow: hidden; display: flex; justify-content: center;
+  }
+  .frame iframe { border: 0; width: 100%; display: block; }
+  .frame.tiktok iframe { max-width: 420px; height: min(78vh, 760px); }
+  .frame.pin iframe { max-width: 345px; height: min(80vh, 720px); }
+  .frame.widget { padding: 14px; min-height: 200px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
+  .bar a { color: var(--accent); font-weight: 600; margin-left: auto; }
+  .tag { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 34px 0 8px; }
+  ul.hist { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+  ul.hist li { border-bottom: 1px solid var(--line); }
+  ul.hist button {
+    width: 100%; text-align: left; border: 0; background: none; padding: 11px 2px; font-weight: 400;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 0;
+  }
+  details { margin-top: 30px; color: var(--muted); font-size: 14px; }
+  details summary { cursor: pointer; color: var(--ink); }
+  code { font: 13px ui-monospace, Menlo, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Peek<span>.</span></h1>
+  <p class="sub">Paste a TikTok or Pinterest link. Watch it here, no sign-in.</p>
+
+  <form id="f">
+    <input id="u" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+           placeholder="https://www.tiktok.com/@user/video/…" aria-label="TikTok or Pinterest link">
+    <button class="primary">View</button>
+  </form>
+  <div id="msg" class="msg" role="status"></div>
+
+  <div id="stage"></div>
+
+  <h2 id="hh" hidden>Recent</h2>
+  <ul id="hist" class="hist"></ul>
+
+  <details>
+    <summary>What links work</summary>
+    <p><b>TikTok:</b> video and photo posts (<code>/@user/video/123…</code>), profiles (<code>/@user</code>), and short links (<code>vm.tiktok.com/…</code>).</p>
+    <p><b>Pinterest:</b> pins (<code>/pin/123…</code>), boards (<code>/user/board/</code>) and profiles (<code>/user/</code>). <code>pin.it</code> short links are resolved through a public proxy service, so they can occasionally fail.</p>
+    <p>This page uses each site's official embed players, so it only shows public posts whose owners allow embedding. Tip: add <code>?u=LINK</code> to this page's address to open a post directly.</p>
+  </details>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const stage = $('stage'), msg = $('msg');
+
+function say(text, err) { msg.textContent = text || ''; msg.classList.toggle('err', !!err); }
+
+function parse(raw) {
+  raw = raw.trim();
+  if (!raw) return null;
+  if (/^\d{15,}$/.test(raw)) return { kind: 'tt-video', id: raw, src: 'https://www.tiktok.com/@_/video/' + raw };
+  if (!/^https?:\/\//i.test(raw)) raw = 'https://' + raw;
+  let url; try { url = new URL(raw); } catch { return null; }
+  const host = url.hostname.toLowerCase().replace(/^www\.|^m\./, '');
+  const path = url.pathname;
+  const clean = url.origin + path;
+
+  if (/(^|\.)tiktok\.com$/.test(host)) {
+    let m = path.match(/\/(?:video|photo|v)\/(\d+)/);
+    if (m) return { kind: 'tt-video', id: m[1], src: clean };
+    if (host !== 'tiktok.com' || /^\/t\//.test(path)) return { kind: 'short', site: 'tt', src: clean };
+    m = path.match(/^\/@([\w.\-]+)\/?$/);
+    if (m) return { kind: 'tt-user', id: m[1], src: clean };
+    return { kind: 'bad', why: 'That TikTok link isn\'t a post or profile.' };
+  }
+  if (host === 'pin.it') return { kind: 'short', site: 'pin', src: clean };
+  if (/(^|\.)pinterest\.[a-z.]+$/.test(host)) {
+    let m = path.match(/\/pin\/(?:[^\/]*--)?(\d+)/);
+    if (m) return { kind: 'pin', id: m[1], src: 'https://www.pinterest.com/pin/' + m[1] + '/' };
+    const parts = path.split('/').filter(Boolean);
+    const reserved = ['search', 'ideas', 'today', 'login', 'explore', 'business', 'pin'];
+    if (parts.length && !reserved.includes(parts[0])) {
+      if (parts.length === 1) return { kind: 'pin-user', src: 'https://www.pinterest.com/' + parts[0] + '/' };
+      if (parts.length === 2) return { kind: 'pin-board', src: 'https://www.pinterest.com/' + parts[0] + '/' + parts[1] + '/' };
+    }
+    return { kind: 'bad', why: 'That Pinterest link isn\'t a pin, board or profile.' };
+  }
+  return { kind: 'bad', why: 'Only TikTok and Pinterest links are supported.' };
+}
+
+const PROXIES = [
+  async u => { const j = await (await fetch('https://api.allorigins.win/get?url=' + encodeURIComponent(u))).json();
+               return ((j.status && j.status.url) || '') + ' ' + (j.contents || ''); },
+  async u => (await fetch('https://corsproxy.io/?url=' + encodeURIComponent(u))).text(),
+  async u => (await fetch('https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u))).text(),
+];
+const FULL = /https?:\/\/(?:[\w-]+\.)?(?:pinterest\.[a-z.]+\/pin\/(?:[\w%-]*--)?\d+|tiktok\.com\/@[\w.\-]+\/(?:video|photo)\/\d+)/i;
+
+async function resolveShort(p) {
+  if (p.site === 'tt') {
+    try { return { kind: 'tt-video', id: await ttOembed(p.src), src: p.src }; } catch {}
+  }
+  for (const via of PROXIES) {
+    try {
+      const m = (await via(p.src)).replace(/\\\//g, '/').match(FULL);
+      const full = m && parse(m[0]);
+      if (full && full.kind !== 'bad' && full.kind !== 'short') return full;
+    } catch {}
+  }
+  throw new Error('unresolved');
+}
+
+async function ttOembed(src) {
+  const r = await fetch('https://www.tiktok.com/oembed?url=' + encodeURIComponent(src));
+  if (!r.ok) throw new Error('oembed ' + r.status);
+  const j = await r.json();
+  const id = j.embed_product_id || ((j.html || '').match(/data-video-id="(\d+)"/) || [])[1];
+  if (!id) throw new Error('no id');
+  return id;
+}
+
+function el(tag, props, kids) {
+  const e = Object.assign(document.createElement(tag), props || {});
+  (kids || []).forEach(k => e.append(k));
+  return e;
+}
+
+function iframe(src, title) {
+  return el('iframe', { src, title, loading: 'lazy', allowFullscreen: true,
+    allow: 'fullscreen; encrypted-media; picture-in-picture', referrerPolicy: 'strict-origin-when-cross-origin' });
+}
+
+let pinitLoading;
+function pinit() {
+  if (window.PinUtils) return Promise.resolve();
+  return pinitLoading || (pinitLoading = new Promise((ok, no) => {
+    const s = el('script', { src: 'https://assets.pinterest.com/js/pinit.js', async: true });
+    s.onload = ok; s.onerror = no; document.head.append(s);
+  }));
+}
+
+function bar(label, src, extra) {
+  const b = el('div', { className: 'bar' }, [el('span', { className: 'tag', textContent: label })]);
+  (extra || []).forEach(x => b.append(x));
+  b.append(el('a', { href: src, target: '_blank', rel: 'noopener', textContent: 'Open original ↗' }));
+  return b;
+}
+
+async function show(raw, quiet) {
+  let p = parse(raw);
+  stage.replaceChildren();
+  if (!p) return say(quiet ? '' : 'Paste a link first.', !quiet);
+  if (p.kind === 'bad') return say(p.why, true);
+  say('');
+
+  if (p.kind === 'short') {
+    say('Resolving short link…');
+    try { p = await resolveShort(p); say(''); }
+    catch { return say('Couldn\'t resolve that short link. Open the link once and paste the full address instead.', true); }
+  }
+
+  if (p.kind === 'tt-video') {
+    const players = [
+      'https://www.tiktok.com/player/v1/' + p.id + '?controls=1&description=1&music_info=1&rel=0',
+      'https://www.tiktok.com/embed/v2/' + p.id
+    ];
+    let i = 0;
+    const box = el('div', { className: 'frame tiktok' }, [iframe(players[0], 'TikTok post')]);
+    const alt = el('button', { type: 'button', textContent: 'Not loading? Try other player' });
+    alt.onclick = () => { i = 1 - i; box.replaceChildren(iframe(players[i], 'TikTok post')); };
+    stage.append(box, bar('TikTok', p.src, [alt]));
+  } else if (p.kind === 'tt-user') {
+    stage.append(el('div', { className: 'frame tiktok' }, [iframe('https://www.tiktok.com/embed/@' + p.id, 'TikTok profile')]),
+                 bar('TikTok profile', p.src));
+  } else if (p.kind === 'pin') {
+    stage.append(el('div', { className: 'frame pin' }, [iframe('https://assets.pinterest.com/ext/embed.html?id=' + p.id, 'Pinterest pin')]),
+                 bar('Pinterest', p.src));
+  } else {
+    const a = el('a', { href: p.src, textContent: 'Loading…' });
+    a.dataset.pinDo = p.kind === 'pin-board' ? 'embedBoard' : 'embedUser';
+    a.dataset.pinBoardWidth = Math.min(600, stage.clientWidth - 30);
+    a.dataset.pinScaleHeight = 560;
+    a.dataset.pinScaleWidth = 110;
+    const box = el('div', { className: 'frame widget' }, [a]);
+    stage.append(box, bar(p.kind === 'pin-board' ? 'Pinterest board' : 'Pinterest profile', p.src));
+    try { await pinit(); window.PinUtils.build(box); }
+    catch { say('Pinterest\'s widget script was blocked (an ad or tracker blocker can do this).', true); }
+  }
+  remember(p.src);
+}
+
+const KEY = 'peek.recent';
+function load() { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } }
+function remember(src) {
+  const list = [src, ...load().filter(x => x !== src)].slice(0, 12);
+  try { localStorage.setItem(KEY, JSON.stringify(list)); } catch {}
+  drawHist(list);
+}
+function drawHist(list) {
+  $('hh').hidden = !list.length;
+  $('hist').replaceChildren(...list.map(src => {
+    const b = el('button', { type: 'button', textContent: src.replace(/^https?:\/\/(www\.)?/, '') });
+    b.onclick = () => { $('u').value = src; show(src); scrollTo({ top: 0, behavior: 'smooth' }); };
+    return el('li', {}, [b]);
+  }));
+}
+
+$('f').addEventListener('submit', e => { e.preventDefault(); show($('u').value); });
+$('u').addEventListener('paste', () => setTimeout(() => show($('u').value, true), 0));
+drawHist(load());
+
+const q = new URLSearchParams(location.search).get('u');
+if (q) { $('u').value = q; show(q); }
+</script>
+</body>
+</html>
