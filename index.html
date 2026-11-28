@@ -89,7 +89,7 @@
     <p><b>Social:</b> Pinterest (pins, boards, profiles), Instagram, X / Twitter, Threads, Bluesky, Mastodon, Reddit, Facebook, LinkedIn, Telegram.</p>
     <p><b>Audio:</b> Spotify, SoundCloud, Apple Music, Apple Podcasts.</p>
     <p><b>Images and more:</b> Imgur, Giphy, Tenor, CodePen.</p>
-    <p>Short links from TikTok (<code>vm.tiktok.com</code>) and Pinterest (<code>pin.it</code>) are resolved through a public proxy service, so they can occasionally fail.</p>
+    <p>LinkedIn works for individual posts only. Short links from TikTok (<code>vm.tiktok.com</code>), Pinterest (<code>pin.it</code>) and LinkedIn (<code>lnkd.in</code>) are resolved through a public proxy service, so they can occasionally fail.</p>
     <p>This page uses each site's official embed player, so it only shows public posts whose owners allow embedding, and a few sites may still ask you to sign in for some posts. Tip: add <code>?u=LINK</code> to this page's address to open a post directly.</p>
   </details>
 </main>
@@ -162,8 +162,10 @@ const SITES = [
       : F('Facebook post', 'https://www.facebook.com/plugins/post.php?show_text=true&href=' + enc(u.href), 'post');
   }],
   ['linkedin.com', u => {
-    const m = u.pathname.match(/urn:li:(activity|share|ugcPost):(\d+)/) || u.pathname.match(/-(activity|share|ugcPost)-(\d+)/);
-    return m && F('LinkedIn', 'https://www.linkedin.com/embed/feed/update/urn:li:' + m[1] + ':' + m[2], 'post');
+    let p = u.pathname; try { p = decodeURIComponent(p); } catch {}
+    const m = p.match(/urn:li:(activity|share|ugcPost):(\d+)/) || p.match(/[-_](activity|share|ugcPost)[-:](\d+)/);
+    if (m) return F('LinkedIn', 'https://www.linkedin.com/embed/feed/update/urn:li:' + m[1] + ':' + m[2], 'post');
+    return { kind: 'bad', why: 'LinkedIn only lets individual posts be embedded, not profiles, articles, jobs or company pages. Use a post\'s "Copy link to post".' };
   }],
   ['bsky.app', (u, s) => s[0] === 'profile' && s[2] === 'post' && s[3] && {
     kind: 'frame', label: 'Bluesky', shape: 'post',
@@ -221,6 +223,7 @@ function parse(raw) {
     return { kind: 'bad', why: 'That TikTok link isn\'t a post or profile.' };
   }
   if (host === 'pin.it') return { kind: 'short', site: 'pin', src: clean };
+  if (host === 'lnkd.in') return { kind: 'short', site: 'li', src: clean };
   if (/(^|\.)pinterest\.[a-z.]+$/.test(host)) {
     const m = path.match(/\/pin\/(?:[^\/]*--)?(\d+)/);
     if (m) return { kind: 'pin', id: m[1], src: 'https://www.pinterest.com/pin/' + m[1] + '/' };
@@ -235,7 +238,7 @@ function parse(raw) {
   for (const [domain, fn] of SITES) {
     if (!on(host, domain)) continue;
     const r = fn(url, parts);
-    if (r) return Object.assign(r, { src: url.href });
+    if (r) return r.kind === 'bad' ? r : Object.assign(r, { src: url.href });
     return { kind: 'bad', why: 'That link isn\'t a post or video this page can show. Try the link to one specific post.' };
   }
   if (/^\/@[\w.\-]+(@[\w.\-]+)?\/\d+\/?$/.test(path))
@@ -253,7 +256,7 @@ const PROXIES = [
   async u => (await get('https://corsproxy.io/?url=' + encodeURIComponent(u))).text(),
   async u => (await get('https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u))).text(),
 ];
-const FULL = /https?:\/\/(?:[\w-]+\.)?(?:pinterest\.[a-z.]+\/pin\/(?:[\w%-]*--)?\d+|tiktok\.com\/@[\w.\-]+\/(?:video|photo)\/\d+)/i;
+const FULL = /https?:\/\/(?:[\w-]+\.)?(?:pinterest\.[a-z.]+\/pin\/(?:[\w%-]*--)?\d+|tiktok\.com\/@[\w.\-]+\/(?:video|photo)\/\d+|linkedin\.com\/(?:posts\/[\w%.\-]+|feed\/update\/urn(?::|%3A)li(?::|%3A)\w+(?::|%3A)\d+))/i;
 
 async function resolveShort(p) {
   if (p.site === 'tt') {
